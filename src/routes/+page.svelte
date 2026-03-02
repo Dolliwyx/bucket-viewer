@@ -153,12 +153,6 @@
 		thumbnailFailed = { ...thumbnailFailed, [fileKey]: true };
 	}
 
-	function retryThumbnail(file: FileEntry): void {
-		thumbnailUrls = Object.fromEntries(Object.entries(thumbnailUrls).filter(([key]) => key !== file.key));
-		thumbnailFailed = { ...thumbnailFailed, [file.key]: false };
-		void loadThumbnail(file);
-	}
-
 	async function fetchObjects(options: { append?: boolean } = {}): Promise<void> {
 		const append = options.append ?? false;
 		if (append && !continuationToken) {
@@ -516,10 +510,12 @@
 			<ul class="entries">
 				{#each filteredFolders as folder}
 					<li class="entry folder">
-						<div class="thumb folder-thumb" aria-hidden="true">DIR</div>
-						<button class="name" onclick={() => navigateTo(folder.key)}>{folder.name}/</button>
-						<span class="meta">Folder</span>
-						<span class="meta">-</span>
+						<button type="button" class="entry-main" onclick={() => navigateTo(folder.key)}>
+							<div class="thumb folder-thumb" aria-hidden="true">DIR</div>
+							<span class="name" title={folder.key}>{folder.name}/</span>
+							<span class="meta">Folder</span>
+							<span class="meta">-</span>
+						</button>
 						<div class="entry-actions">
 							<button
 								type="button"
@@ -535,29 +531,29 @@
 
 				{#each filteredFiles as file}
 					<li class="entry file">
-						<div class="thumb" aria-label={file.isImage ? 'Image thumbnail' : 'File thumbnail'}>
-							{#if file.isImage}
-								{#if thumbnailUrls[file.key] && !thumbnailFailed[file.key]}
-									<img
-										src={thumbnailUrls[file.key]}
-										alt={`Thumbnail for ${file.name}`}
-										loading="lazy"
-										onerror={() => markThumbnailFailed(file.key)}
-									/>
-								{:else if thumbnailLoading[file.key]}
-									<span class="thumb-label">Loading...</span>
+						<button type="button" class="entry-main" onclick={() => openFile(file)}>
+							<div class="thumb" aria-label={file.isImage ? 'Image thumbnail' : 'File thumbnail'}>
+								{#if file.isImage}
+									{#if thumbnailUrls[file.key] && !thumbnailFailed[file.key]}
+										<img
+											src={thumbnailUrls[file.key]}
+											alt={`Thumbnail for ${file.name}`}
+											loading="lazy"
+											onerror={() => markThumbnailFailed(file.key)}
+										/>
+									{:else if thumbnailLoading[file.key]}
+										<span class="thumb-label">Loading...</span>
+									{:else}
+										<span class="thumb-label">No preview</span>
+									{/if}
 								{:else}
-									<button type="button" class="thumb-retry" onclick={() => retryThumbnail(file)}>
-										Retry
-									</button>
+									<span class="thumb-label">FILE</span>
 								{/if}
-							{:else}
-								<span class="thumb-label">FILE</span>
-							{/if}
-						</div>
-						<span class="name" title={file.key}>{file.name}</span>
-						<span class="meta">{formatBytes(file.size)}</span>
-						<span class="meta">{formatDate(file.lastModified)}</span>
+							</div>
+							<span class="name" title={file.key}>{file.name}</span>
+							<span class="meta">{formatBytes(file.size)}</span>
+							<span class="meta">{formatDate(file.lastModified)}</span>
+						</button>
 						<div class="entry-actions">
 							<button
 								type="button"
@@ -849,7 +845,7 @@
 
 	.entry {
 		display: grid;
-		grid-template-columns: 60px minmax(180px, 1fr) 140px 180px auto;
+		grid-template-columns: minmax(0, 1fr) auto;
 		gap: 0.68rem;
 		align-items: center;
 		padding: 0.62rem 0.72rem;
@@ -857,6 +853,30 @@
 		border: 1px solid #e3e8f3;
 		background: #fff;
 		animation: item-rise 0.24s ease both;
+	}
+
+	.entry-main {
+		display: grid;
+		grid-template-columns: 60px minmax(180px, 1fr) 140px 180px;
+		gap: 0.68rem;
+		align-items: center;
+		min-width: 0;
+		border: 0;
+		padding: 0;
+		background: transparent;
+		color: inherit;
+		text-align: left;
+		cursor: pointer;
+	}
+
+	.entry-main:hover:not(:disabled) {
+		transform: none;
+		box-shadow: none;
+	}
+
+	.entry-main:focus-visible {
+		outline: 2px solid #6a96df;
+		outline-offset: 2px;
 	}
 
 	.entry.folder {
@@ -897,16 +917,6 @@
 		padding: 0 0.2rem;
 	}
 
-	.thumb-retry {
-		background: #e6efff;
-		border: 1px solid #bfd4fb;
-		color: #17417f;
-		font-family: 'IBM Plex Mono', monospace;
-		font-size: 0.67rem;
-		padding: 0.28rem 0.35rem;
-		border-radius: 8px;
-	}
-
 	.name {
 		font-weight: 600;
 		color: #1d325a;
@@ -914,14 +924,10 @@
 		background: transparent;
 		border: 0;
 		padding: 0;
-		cursor: pointer;
+		cursor: inherit;
 		overflow: hidden;
 		text-overflow: ellipsis;
 		white-space: nowrap;
-	}
-
-	span.name {
-		cursor: default;
 	}
 
 	.meta {
@@ -991,21 +997,26 @@
 		}
 
 		.entry {
+			grid-template-columns: 1fr;
+			gap: 0.45rem 0.6rem;
+			align-items: start;
+		}
+
+		.entry-main {
 			grid-template-columns: 52px 1fr;
 			gap: 0.45rem 0.6rem;
 			align-items: start;
 		}
 
-		.entry .thumb {
-			grid-row: span 2;
+		.entry-main .thumb {
+			grid-row: span 3;
 		}
 
-		.entry .meta {
+		.entry-main .meta {
 			grid-column: 2;
 		}
 
 		.entry-actions {
-			grid-column: 2;
 			justify-content: flex-start;
 		}
 	}
