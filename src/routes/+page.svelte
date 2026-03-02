@@ -47,6 +47,11 @@
 	let thumbnailUrls = $state<Record<string, string>>({});
 	let thumbnailLoading = $state<Record<string, boolean>>({});
 	let thumbnailFailed = $state<Record<string, boolean>>({});
+	let previewOpen = $state(false);
+	let previewUrl = $state('');
+	let previewName = $state('');
+	let previewLoading = $state(false);
+	let previewError = $state('');
 
 	let errorMessage = $state('');
 	let statusMessage = $state('');
@@ -151,6 +156,54 @@
 	function markThumbnailFailed(fileKey: string): void {
 		thumbnailUrls = Object.fromEntries(Object.entries(thumbnailUrls).filter(([key]) => key !== fileKey));
 		thumbnailFailed = { ...thumbnailFailed, [fileKey]: true };
+	}
+
+	function openImagePreview(file: FileEntry, signedUrl: string): void {
+		previewName = file.name;
+		previewUrl = signedUrl;
+		previewError = '';
+		previewLoading = true;
+		previewOpen = true;
+	}
+
+	function closeImagePreview(): void {
+		previewOpen = false;
+		previewUrl = '';
+		previewName = '';
+		previewError = '';
+		previewLoading = false;
+	}
+
+	function handlePreviewLoaded(): void {
+		previewLoading = false;
+	}
+
+	function handlePreviewFailed(): void {
+		previewLoading = false;
+		previewError = 'Failed to preview this image.';
+	}
+
+	function handleWindowKeydown(event: KeyboardEvent): void {
+		if (event.key === 'Escape' && previewOpen) {
+			closeImagePreview();
+		}
+	}
+
+	function handlePreviewOverlayClick(event: MouseEvent): void {
+		if (event.target === event.currentTarget) {
+			closeImagePreview();
+		}
+	}
+
+	function downloadFile(signedUrl: string, fileName: string): void {
+		const anchor = document.createElement('a');
+		anchor.href = signedUrl;
+		anchor.download = fileName;
+		anchor.rel = 'noopener';
+		anchor.style.display = 'none';
+		document.body.append(anchor);
+		anchor.click();
+		anchor.remove();
 	}
 
 	async function fetchObjects(options: { append?: boolean } = {}): Promise<void> {
@@ -348,7 +401,12 @@
 
 		try {
 			const signedUrl = await requestObjectUrl(file.key);
-			window.open(signedUrl, '_blank', 'noopener,noreferrer');
+			if (file.isImage) {
+				openImagePreview(file, signedUrl);
+			} else {
+				downloadFile(signedUrl, file.name);
+				statusMessage = `Downloading ${file.name}...`;
+			}
 		} catch (error) {
 			errorMessage = error instanceof Error ? error.message : 'Failed to open file.';
 		} finally {
@@ -401,6 +459,8 @@
 		rel="stylesheet"
 	/>
 </svelte:head>
+
+<svelte:window onkeydown={handleWindowKeydown} />
 
 <main class="shell">
 	<section class="panel hero">
@@ -586,6 +646,33 @@
 		{/if}
 	</section>
 </main>
+
+{#if previewOpen}
+	<div class="preview-overlay" role="presentation" onclick={handlePreviewOverlayClick}>
+		<div class="preview-modal" role="dialog" aria-modal="true" aria-label={`Preview: ${previewName}`}>
+			<div class="preview-header">
+				<p class="preview-title" title={previewName}>{previewName}</p>
+				<button type="button" class="ghost small" onclick={closeImagePreview}>Close</button>
+			</div>
+			<div class="preview-body">
+				{#if previewUrl}
+					<img
+						src={previewUrl}
+						alt={`Preview of ${previewName}`}
+						onload={handlePreviewLoaded}
+						onerror={handlePreviewFailed}
+					/>
+				{/if}
+				{#if previewLoading}
+					<p class="preview-state">Loading preview...</p>
+				{/if}
+				{#if previewError}
+					<p class="preview-state error">{previewError}</p>
+				{/if}
+			</div>
+		</div>
+	</div>
+{/if}
 
 <style>
 	:global(body) {
@@ -860,6 +947,7 @@
 		grid-template-columns: 60px minmax(180px, 1fr) 140px 180px;
 		gap: 0.68rem;
 		align-items: center;
+		width: 100%;
 		min-width: 0;
 		border: 0;
 		padding: 0;
@@ -956,6 +1044,86 @@
 		margin-top: 1rem;
 		display: flex;
 		justify-content: center;
+	}
+
+	.preview-overlay {
+		position: fixed;
+		inset: 0;
+		background: rgb(17 27 44 / 0.66);
+		display: grid;
+		place-items: center;
+		padding: 1rem;
+		z-index: 40;
+	}
+
+	.preview-modal {
+		width: min(100%, 960px);
+		max-height: calc(100vh - 2rem);
+		display: grid;
+		grid-template-rows: auto minmax(0, 1fr);
+		background: #f8fbff;
+		border: 1px solid #c7d6f1;
+		border-radius: 14px;
+		overflow: hidden;
+		box-shadow: 0 20px 45px rgb(15 31 64 / 0.33);
+	}
+
+	.preview-header {
+		display: flex;
+		align-items: center;
+		justify-content: space-between;
+		gap: 0.7rem;
+		padding: 0.7rem 0.85rem;
+		background: linear-gradient(170deg, #f2f7ff, #e7f0ff);
+		border-bottom: 1px solid #d2e0f8;
+	}
+
+	.preview-title {
+		margin: 0;
+		font-family: 'IBM Plex Mono', monospace;
+		font-size: 0.82rem;
+		color: #2a466f;
+		white-space: nowrap;
+		overflow: hidden;
+		text-overflow: ellipsis;
+	}
+
+	.preview-body {
+		position: relative;
+		min-height: 240px;
+		background: #edf4ff;
+		display: grid;
+		place-items: center;
+		padding: 0.6rem;
+	}
+
+	.preview-body img {
+		max-width: 100%;
+		max-height: calc(100vh - 10rem);
+		display: block;
+		border-radius: 9px;
+		object-fit: contain;
+	}
+
+	.preview-state {
+		position: absolute;
+		left: 50%;
+		top: 50%;
+		transform: translate(-50%, -50%);
+		margin: 0;
+		padding: 0.45rem 0.7rem;
+		border-radius: 8px;
+		font-family: 'IBM Plex Mono', monospace;
+		font-size: 0.78rem;
+		background: rgb(243 248 255 / 0.95);
+		border: 1px solid #c4d7f5;
+		color: #2e4e7f;
+	}
+
+	.preview-state.error {
+		background: #ffecec;
+		border-color: #f5c6c6;
+		color: #8f2929;
 	}
 
 	@keyframes slide-in {
