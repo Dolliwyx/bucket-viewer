@@ -24,9 +24,25 @@ type FileEntry = {
 	name: string;
 	size: number;
 	lastModified: string | null;
+	isImage: boolean;
 };
 
 const DELETE_BATCH_LIMIT = 1000;
+const IMAGE_EXTENSIONS = new Set([
+	'jpg',
+	'jpeg',
+	'png',
+	'gif',
+	'webp',
+	'svg',
+	'bmp',
+	'ico',
+	'avif',
+	'tif',
+	'tiff',
+	'heic',
+	'heif'
+]);
 
 function getErrorMessage(error: unknown): string {
 	if (error instanceof Error) {
@@ -42,6 +58,15 @@ function getDisplayName(key: string, prefix: string): string {
 	const name = withoutTrailingSlash.split('/').filter(Boolean).at(-1);
 
 	return name || withoutTrailingSlash;
+}
+
+function isImageKey(key: string): boolean {
+	const extension = key.split('.').pop()?.toLowerCase();
+	if (!extension) {
+		return false;
+	}
+
+	return IMAGE_EXTENSIONS.has(extension);
 }
 
 function mergeFoldersFromContents(
@@ -152,7 +177,8 @@ export const GET: RequestHandler = async ({ url }) => {
 				key,
 				name: getDisplayName(key, prefix),
 				size: item.Size ?? 0,
-				lastModified: item.LastModified?.toISOString() ?? null
+				lastModified: item.LastModified?.toISOString() ?? null,
+				isImage: isImageKey(key)
 			});
 		}
 

@@ -11,6 +11,7 @@
 		name: string;
 		size: number;
 		lastModified: string | null;
+		isImage: boolean;
 	};
 
 	type ObjectsResponse = {
@@ -42,6 +43,10 @@
 	let uploading = $state(false);
 	let creatingFolder = $state(false);
 	let deletingKey = $state('');
+	let openingKeys = $state<Record<string, boolean>>({});
+	let thumbnailUrls = $state<Record<string, string>>({});
+	let thumbnailLoading = $state<Record<string, boolean>>({});
+	let thumbnailFailed = $state<Record<string, boolean>>({});
 
 	let errorMessage = $state('');
 	let statusMessage = $state('');
@@ -94,6 +99,66 @@
 		return [...items].sort((a, b) => a.name.localeCompare(b.name));
 	}
 
+	function prunePerFileState(fileEntries: FileEntry[]): void {
+		const keep = new Set(fileEntries.map((item) => item.key));
+
+		thumbnailUrls = Object.fromEntries(Object.entries(thumbnailUrls).filter(([key]) => keep.has(key)));
+		thumbnailLoading = Object.fromEntries(
+			Object.entries(thumbnailLoading).filter(([key]) => keep.has(key))
+		);
+		thumbnailFailed = Object.fromEntries(Object.entries(thumbnailFailed).filter(([key]) => keep.has(key)));
+		openingKeys = Object.fromEntries(Object.entries(openingKeys).filter(([key]) => keep.has(key)));
+	}
+
+	async function requestObjectUrl(key: string): Promise<string> {
+		const params = new URLSearchParams({ key });
+		const response = await fetch(`/api/object-url?${params.toString()}`);
+		const payload = (await response.json()) as { url?: string; error?: string };
+
+		if (!response.ok || !payload.url) {
+			throw new Error(payload.error || 'Failed to generate object URL.');
+		}
+
+		return payload.url;
+	}
+
+	async function loadThumbnail(file: FileEntry): Promise<void> {
+		if (!file.isImage || thumbnailUrls[file.key] || thumbnailLoading[file.key]) {
+			return;
+		}
+
+		thumbnailLoading = { ...thumbnailLoading, [file.key]: true };
+		thumbnailFailed = { ...thumbnailFailed, [file.key]: false };
+
+		try {
+			const signedUrl = await requestObjectUrl(file.key);
+			thumbnailUrls = { ...thumbnailUrls, [file.key]: signedUrl };
+		} catch {
+			thumbnailFailed = { ...thumbnailFailed, [file.key]: true };
+		} finally {
+			thumbnailLoading = { ...thumbnailLoading, [file.key]: false };
+		}
+	}
+
+	function primeThumbnails(fileEntries: FileEntry[]): void {
+		for (const file of fileEntries) {
+			if (file.isImage) {
+				void loadThumbnail(file);
+			}
+		}
+	}
+
+	function markThumbnailFailed(fileKey: string): void {
+		thumbnailUrls = Object.fromEntries(Object.entries(thumbnailUrls).filter(([key]) => key !== fileKey));
+		thumbnailFailed = { ...thumbnailFailed, [fileKey]: true };
+	}
+
+	function retryThumbnail(file: FileEntry): void {
+		thumbnailUrls = Object.fromEntries(Object.entries(thumbnailUrls).filter(([key]) => key !== file.key));
+		thumbnailFailed = { ...thumbnailFailed, [file.key]: false };
+		void loadThumbnail(file);
+	}
+
 	async function fetchObjects(options: { append?: boolean } = {}): Promise<void> {
 		const append = options.append ?? false;
 		if (append && !continuationToken) {
@@ -134,6 +199,9 @@
 				folders = sortByName(typedPayload.folders);
 				files = sortByName(typedPayload.files);
 			}
+
+			prunePerFileState(files);
+			primeThumbnails(files);
 		} catch (error) {
 			errorMessage = error instanceof Error ? error.message : 'Failed to list bucket objects.';
 		} finally {
@@ -276,6 +344,21 @@
 			errorMessage = error instanceof Error ? error.message : 'Delete failed.';
 		} finally {
 			deletingKey = '';
+		}
+	}
+
+	async function openFile(file: FileEntry): Promise<void> {
+		errorMessage = '';
+		statusMessage = '';
+		openingKeys = { ...openingKeys, [file.key]: true };
+
+		try {
+			const signedUrl = await requestObjectUrl(file.key);
+			window.open(signedUrl, '_blank', 'noopener,noreferrer');
+		} catch (error) {
+			errorMessage = error instanceof Error ? error.message : 'Failed to open file.';
+		} finally {
+			openingKeys = { ...openingKeys, [file.key]: false };
 		}
 	}
 
@@ -433,33 +516,66 @@
 			<ul class="entries">
 				{#each filteredFolders as folder}
 					<li class="entry folder">
-					<button class="name" onclick={() => navigateTo(folder.key)}>{folder.name}/</button>
+						<div class="thumb folder-thumb" aria-hidden="true">DIR</div>
+						<button class="name" onclick={() => navigateTo(folder.key)}>{folder.name}/</button>
 						<span class="meta">Folder</span>
 						<span class="meta">-</span>
-						<button
-							type="button"
-							class="danger"
-							onclick={() => deleteEntry(folder.key, true)}
-							disabled={deletingKey === folder.key}
-						>
-							{deletingKey === folder.key ? 'Deleting...' : 'Delete'}
-						</button>
+						<div class="entry-actions">
+							<button
+								type="button"
+								class="danger small"
+								onclick={() => deleteEntry(folder.key, true)}
+								disabled={deletingKey === folder.key}
+							>
+								{deletingKey === folder.key ? 'Deleting...' : 'Delete'}
+							</button>
+						</div>
 					</li>
 				{/each}
 
 				{#each filteredFiles as file}
 					<li class="entry file">
+						<div class="thumb" aria-label={file.isImage ? 'Image thumbnail' : 'File thumbnail'}>
+							{#if file.isImage}
+								{#if thumbnailUrls[file.key] && !thumbnailFailed[file.key]}
+									<img
+										src={thumbnailUrls[file.key]}
+										alt={`Thumbnail for ${file.name}`}
+										loading="lazy"
+										onerror={() => markThumbnailFailed(file.key)}
+									/>
+								{:else if thumbnailLoading[file.key]}
+									<span class="thumb-label">Loading...</span>
+								{:else}
+									<button type="button" class="thumb-retry" onclick={() => retryThumbnail(file)}>
+										Retry
+									</button>
+								{/if}
+							{:else}
+								<span class="thumb-label">FILE</span>
+							{/if}
+						</div>
 						<span class="name" title={file.key}>{file.name}</span>
 						<span class="meta">{formatBytes(file.size)}</span>
 						<span class="meta">{formatDate(file.lastModified)}</span>
-						<button
-							type="button"
-							class="danger"
-							onclick={() => deleteEntry(file.key, false)}
-							disabled={deletingKey === file.key}
-						>
-							{deletingKey === file.key ? 'Deleting...' : 'Delete'}
-						</button>
+						<div class="entry-actions">
+							<button
+								type="button"
+								class="ghost small"
+								onclick={() => openFile(file)}
+								disabled={openingKeys[file.key] || deletingKey === file.key}
+							>
+								{openingKeys[file.key] ? 'Opening...' : 'Open'}
+							</button>
+							<button
+								type="button"
+								class="danger small"
+								onclick={() => deleteEntry(file.key, false)}
+								disabled={deletingKey === file.key}
+							>
+								{deletingKey === file.key ? 'Deleting...' : 'Delete'}
+							</button>
+						</div>
 					</li>
 				{/each}
 			</ul>
@@ -680,6 +796,11 @@
 		border: 1px solid #f4c6c6;
 	}
 
+	button.small {
+		padding: 0.45rem 0.62rem;
+		font-size: 0.84rem;
+	}
+
 	.hint {
 		font-size: 0.82rem;
 		font-family: 'IBM Plex Mono', monospace;
@@ -728,7 +849,7 @@
 
 	.entry {
 		display: grid;
-		grid-template-columns: minmax(220px, 1fr) 140px 180px auto;
+		grid-template-columns: 60px minmax(180px, 1fr) 140px 180px auto;
 		gap: 0.68rem;
 		align-items: center;
 		padding: 0.62rem 0.72rem;
@@ -740,6 +861,50 @@
 
 	.entry.folder {
 		background: linear-gradient(90deg, #ffffff, #f8fbff);
+	}
+
+	.thumb {
+		width: 52px;
+		height: 52px;
+		border-radius: 10px;
+		border: 1px solid #d8e2f2;
+		background: #f4f8ff;
+		display: grid;
+		place-items: center;
+		overflow: hidden;
+	}
+
+	.thumb img {
+		width: 100%;
+		height: 100%;
+		display: block;
+		object-fit: cover;
+	}
+
+	.folder-thumb {
+		font-family: 'IBM Plex Mono', monospace;
+		font-size: 0.74rem;
+		font-weight: 600;
+		color: #2c4f86;
+	}
+
+	.thumb-label {
+		font-family: 'IBM Plex Mono', monospace;
+		font-size: 0.68rem;
+		color: #5b6d8f;
+		text-transform: uppercase;
+		text-align: center;
+		padding: 0 0.2rem;
+	}
+
+	.thumb-retry {
+		background: #e6efff;
+		border: 1px solid #bfd4fb;
+		color: #17417f;
+		font-family: 'IBM Plex Mono', monospace;
+		font-size: 0.67rem;
+		padding: 0.28rem 0.35rem;
+		border-radius: 8px;
 	}
 
 	.name {
@@ -766,6 +931,12 @@
 		overflow: hidden;
 		text-overflow: ellipsis;
 		white-space: nowrap;
+	}
+
+	.entry-actions {
+		display: flex;
+		justify-content: flex-end;
+		gap: 0.42rem;
 	}
 
 	.empty {
@@ -820,16 +991,22 @@
 		}
 
 		.entry {
-			grid-template-columns: 1fr auto;
-			gap: 0.35rem 0.6rem;
+			grid-template-columns: 52px 1fr;
+			gap: 0.45rem 0.6rem;
+			align-items: start;
 		}
 
-		.entry .meta:nth-of-type(2) {
-			grid-column: 1;
+		.entry .thumb {
+			grid-row: span 2;
 		}
 
-		.entry .meta:nth-of-type(3) {
-			grid-column: 1;
+		.entry .meta {
+			grid-column: 2;
+		}
+
+		.entry-actions {
+			grid-column: 2;
+			justify-content: flex-start;
 		}
 	}
 </style>
