@@ -1,0 +1,835 @@
+<script lang="ts">
+	import { onMount } from 'svelte';
+
+	type FolderEntry = {
+		key: string;
+		name: string;
+	};
+
+	type FileEntry = {
+		key: string;
+		name: string;
+		size: number;
+		lastModified: string | null;
+	};
+
+	type ObjectsResponse = {
+		prefix: string;
+		folders: FolderEntry[];
+		files: FileEntry[];
+		isTruncated: boolean;
+		nextContinuationToken: string | null;
+	};
+
+	type ApiError = {
+		error?: string;
+	};
+
+	type Crumb = {
+		label: string;
+		prefix: string;
+	};
+
+	let prefix = $state('');
+	let folders = $state<FolderEntry[]>([]);
+	let files = $state<FileEntry[]>([]);
+	let continuationToken = $state<string | null>(null);
+	let isTruncated = $state(false);
+	let search = $state('');
+
+	let loading = $state(false);
+	let loadingMore = $state(false);
+	let uploading = $state(false);
+	let creatingFolder = $state(false);
+	let deletingKey = $state('');
+
+	let errorMessage = $state('');
+	let statusMessage = $state('');
+
+	let folderName = $state('');
+	let selectedFiles = $state<File[]>([]);
+	let fileInput: HTMLInputElement | null = null;
+
+	let searchTerm = $derived(search.trim().toLowerCase());
+	let filteredFolders = $derived(
+		searchTerm.length === 0
+			? folders
+			: folders.filter((item) => item.key.toLowerCase().includes(searchTerm))
+	);
+	let filteredFiles = $derived(
+		searchTerm.length === 0 ? files : files.filter((item) => item.key.toLowerCase().includes(searchTerm))
+	);
+	let breadcrumbs = $derived(buildBreadcrumbs(prefix));
+
+	onMount(async () => {
+		await fetchObjects();
+	});
+
+	function buildBreadcrumbs(currentPrefix: string): Crumb[] {
+		const crumbs: Crumb[] = [{ label: 'Bucket root', prefix: '' }];
+		const segments = currentPrefix.split('/').filter(Boolean);
+
+		let collected = '';
+		for (const segment of segments) {
+			collected += `${segment}/`;
+			crumbs.push({
+				label: segment,
+				prefix: collected
+			});
+		}
+
+		return crumbs;
+	}
+
+	function mergeByKey<T extends { key: string }>(currentItems: T[], incomingItems: T[]): T[] {
+		const keyed = new Map(currentItems.map((item) => [item.key, item]));
+		for (const item of incomingItems) {
+			keyed.set(item.key, item);
+		}
+
+		return Array.from(keyed.values());
+	}
+
+	function sortByName<T extends { name: string }>(items: T[]): T[] {
+		return [...items].sort((a, b) => a.name.localeCompare(b.name));
+	}
+
+	async function fetchObjects(options: { append?: boolean } = {}): Promise<void> {
+		const append = options.append ?? false;
+		if (append && !continuationToken) {
+			return;
+		}
+
+		errorMessage = '';
+		statusMessage = '';
+		append ? (loadingMore = true) : (loading = true);
+
+		try {
+			const params = new URLSearchParams();
+			if (prefix) {
+				params.set('prefix', prefix);
+			}
+
+			if (append && continuationToken) {
+				params.set('continuationToken', continuationToken);
+			}
+
+			const response = await fetch(`/api/objects?${params.toString()}`);
+			const payload = (await response.json()) as ObjectsResponse | ApiError;
+
+			if (!response.ok) {
+				const apiError = payload as ApiError;
+				throw new Error(apiError.error || 'Failed to list bucket objects.');
+			}
+
+			const typedPayload = payload as ObjectsResponse;
+			prefix = typedPayload.prefix;
+			isTruncated = typedPayload.isTruncated;
+			continuationToken = typedPayload.nextContinuationToken;
+
+			if (append) {
+				folders = sortByName(mergeByKey(folders, typedPayload.folders));
+				files = sortByName(mergeByKey(files, typedPayload.files));
+			} else {
+				folders = sortByName(typedPayload.folders);
+				files = sortByName(typedPayload.files);
+			}
+		} catch (error) {
+			errorMessage = error instanceof Error ? error.message : 'Failed to list bucket objects.';
+		} finally {
+			loading = false;
+			loadingMore = false;
+		}
+	}
+
+	async function navigateTo(nextPrefix: string): Promise<void> {
+		prefix = nextPrefix;
+		continuationToken = null;
+		await fetchObjects();
+	}
+
+	function handleFileSelection(event: Event): void {
+		const target = event.currentTarget as HTMLInputElement;
+		selectedFiles = Array.from(target.files ?? []);
+	}
+
+	async function uploadFiles(event: SubmitEvent): Promise<void> {
+		event.preventDefault();
+		errorMessage = '';
+		statusMessage = '';
+
+		if (selectedFiles.length === 0) {
+			errorMessage = 'Select at least one file before uploading.';
+			return;
+		}
+
+		uploading = true;
+		try {
+			const formData = new FormData();
+			formData.append('prefix', prefix);
+
+			for (const file of selectedFiles) {
+				formData.append('files', file);
+			}
+
+			const response = await fetch('/api/upload', {
+				method: 'POST',
+				body: formData
+			});
+
+			const payload = (await response.json()) as { uploadedCount?: number; error?: string };
+			if (!response.ok) {
+				throw new Error(payload.error || 'Upload failed.');
+			}
+
+			const uploadedCount = payload.uploadedCount ?? selectedFiles.length;
+			statusMessage = `Uploaded ${uploadedCount} file${uploadedCount === 1 ? '' : 's'} successfully.`;
+			selectedFiles = [];
+
+			if (fileInput) {
+				fileInput.value = '';
+			}
+
+			continuationToken = null;
+			await fetchObjects();
+		} catch (error) {
+			errorMessage = error instanceof Error ? error.message : 'Upload failed.';
+		} finally {
+			uploading = false;
+		}
+	}
+
+	async function createFolder(event: SubmitEvent): Promise<void> {
+		event.preventDefault();
+		errorMessage = '';
+		statusMessage = '';
+
+		if (!folderName.trim()) {
+			errorMessage = 'Folder name cannot be empty.';
+			return;
+		}
+
+		creatingFolder = true;
+		try {
+			const response = await fetch('/api/folder', {
+				method: 'POST',
+				headers: {
+					'content-type': 'application/json'
+				},
+				body: JSON.stringify({
+					parentPrefix: prefix,
+					folderName
+				})
+			});
+
+			const payload = (await response.json()) as { key?: string; error?: string };
+			if (!response.ok) {
+				throw new Error(payload.error || 'Failed to create folder.');
+			}
+
+			folderName = '';
+			statusMessage = `Created folder: ${payload.key || 'new folder'}`;
+			continuationToken = null;
+			await fetchObjects();
+		} catch (error) {
+			errorMessage = error instanceof Error ? error.message : 'Failed to create folder.';
+		} finally {
+			creatingFolder = false;
+		}
+	}
+
+	async function deleteEntry(entryKey: string, isFolder: boolean): Promise<void> {
+		errorMessage = '';
+		statusMessage = '';
+
+		const message = isFolder
+			? `Delete "${entryKey}" and all nested objects?`
+			: `Delete "${entryKey}"?`;
+
+		if (!confirm(message)) {
+			return;
+		}
+
+		deletingKey = entryKey;
+		try {
+			const response = await fetch('/api/objects', {
+				method: 'DELETE',
+				headers: {
+					'content-type': 'application/json'
+				},
+				body: JSON.stringify({
+					key: entryKey,
+					recursive: isFolder
+				})
+			});
+
+			const payload = (await response.json()) as { deletedCount?: number; error?: string };
+			if (!response.ok) {
+				throw new Error(payload.error || 'Delete failed.');
+			}
+
+			const deletedCount = payload.deletedCount ?? 1;
+			statusMessage = `Deleted ${deletedCount} object${deletedCount === 1 ? '' : 's'}.`;
+			continuationToken = null;
+			await fetchObjects();
+		} catch (error) {
+			errorMessage = error instanceof Error ? error.message : 'Delete failed.';
+		} finally {
+			deletingKey = '';
+		}
+	}
+
+	function formatBytes(size: number): string {
+		if (size < 1024) {
+			return `${size} B`;
+		}
+
+		const units = ['KB', 'MB', 'GB', 'TB'];
+		let value = size / 1024;
+		let index = 0;
+
+		while (value >= 1024 && index < units.length - 1) {
+			value /= 1024;
+			index += 1;
+		}
+
+		return `${value.toFixed(1)} ${units[index]}`;
+	}
+
+	function formatDate(value: string | null): string {
+		if (!value) {
+			return 'n/a';
+		}
+
+		return new Intl.DateTimeFormat(undefined, {
+			year: 'numeric',
+			month: 'short',
+			day: 'numeric',
+			hour: '2-digit',
+			minute: '2-digit'
+		}).format(new Date(value));
+	}
+</script>
+
+<svelte:head>
+	<title>S3 Bucket Workbench</title>
+	<meta
+		name="description"
+		content="Simple SvelteKit app for browsing, filtering, uploading, and deleting AWS S3 objects."
+	/>
+	<link rel="preconnect" href="https://fonts.googleapis.com" />
+	<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin="anonymous" />
+	<link
+		href="https://fonts.googleapis.com/css2?family=Space+Grotesk:wght@400;500;600;700&family=IBM+Plex+Mono:wght@400;500&display=swap"
+		rel="stylesheet"
+	/>
+</svelte:head>
+
+<main class="shell">
+	<section class="panel hero">
+		<p class="eyebrow">AWS S3 Admin Surface</p>
+		<h1>Bucket Workbench</h1>
+		<p>
+			Browse object keys with folder-like navigation, upload one or many files, create folders, and
+			clean up objects from one interface.
+		</p>
+	</section>
+
+	<section class="panel nav-panel">
+		<div class="path-row">
+			<div>
+				<p class="label">Current prefix</p>
+				<p class="path">{prefix || '/'}</p>
+			</div>
+			<button class="ghost" onclick={() => fetchObjects()} disabled={loading || loadingMore}>
+				{loading || loadingMore ? 'Refreshing...' : 'Refresh'}
+			</button>
+		</div>
+
+		<nav class="crumbs" aria-label="Bucket breadcrumb">
+			{#each breadcrumbs as crumb, index}
+				<button
+					type="button"
+					class:active={index === breadcrumbs.length - 1}
+					onclick={() => navigateTo(crumb.prefix)}
+					disabled={loading || index === breadcrumbs.length - 1}
+				>
+					{crumb.label}
+				</button>
+			{/each}
+		</nav>
+	</section>
+
+	<section class="panel actions">
+		<form class="card" onsubmit={uploadFiles}>
+			<h2>Upload files</h2>
+			<p>Multi-file upload is enabled for the current prefix.</p>
+
+			<label class="file-picker">
+				<span>Select files</span>
+				<input type="file" multiple bind:this={fileInput} onchange={handleFileSelection} />
+			</label>
+
+			{#if selectedFiles.length > 0}
+				<p class="hint">
+					{selectedFiles.length} file{selectedFiles.length === 1 ? '' : 's'} selected:
+					{selectedFiles.slice(0, 3).map((file) => file.name).join(', ')}{selectedFiles.length > 3
+						? ', ...'
+						: ''}
+				</p>
+			{/if}
+
+			<button type="submit" disabled={uploading || selectedFiles.length === 0}>
+				{uploading ? 'Uploading...' : `Upload ${selectedFiles.length || ''} file${selectedFiles.length === 1 ? '' : 's'}`}
+			</button>
+		</form>
+
+		<form class="card" onsubmit={createFolder}>
+			<h2>Create folder</h2>
+			<p>Create a folder marker at the current prefix.</p>
+
+			<label>
+				<span>Folder name</span>
+				<input
+					type="text"
+					placeholder="media/2026"
+					bind:value={folderName}
+					disabled={creatingFolder}
+				/>
+			</label>
+
+			<button type="submit" disabled={creatingFolder || !folderName.trim()}>
+				{creatingFolder ? 'Creating...' : 'Create folder'}
+			</button>
+		</form>
+	</section>
+
+	<section class="panel list-panel">
+		<div class="list-header">
+			<div>
+				<h2>Objects in view</h2>
+				<p>{folders.length + files.length} item{folders.length + files.length === 1 ? '' : 's'} loaded</p>
+			</div>
+
+			<label class="search">
+				<span>Filter keys</span>
+				<input type="search" bind:value={search} placeholder="Search by object key" />
+			</label>
+		</div>
+
+		{#if errorMessage}
+			<p class="alert error">{errorMessage}</p>
+		{/if}
+
+		{#if statusMessage}
+			<p class="alert ok">{statusMessage}</p>
+		{/if}
+
+		{#if loading}
+			<p class="empty">Loading bucket contents...</p>
+		{:else if filteredFolders.length === 0 && filteredFiles.length === 0}
+			<p class="empty">No objects match this view yet.</p>
+		{:else}
+			<ul class="entries">
+				{#each filteredFolders as folder}
+					<li class="entry folder">
+					<button class="name" onclick={() => navigateTo(folder.key)}>{folder.name}/</button>
+						<span class="meta">Folder</span>
+						<span class="meta">-</span>
+						<button
+							type="button"
+							class="danger"
+							onclick={() => deleteEntry(folder.key, true)}
+							disabled={deletingKey === folder.key}
+						>
+							{deletingKey === folder.key ? 'Deleting...' : 'Delete'}
+						</button>
+					</li>
+				{/each}
+
+				{#each filteredFiles as file}
+					<li class="entry file">
+						<span class="name" title={file.key}>{file.name}</span>
+						<span class="meta">{formatBytes(file.size)}</span>
+						<span class="meta">{formatDate(file.lastModified)}</span>
+						<button
+							type="button"
+							class="danger"
+							onclick={() => deleteEntry(file.key, false)}
+							disabled={deletingKey === file.key}
+						>
+							{deletingKey === file.key ? 'Deleting...' : 'Delete'}
+						</button>
+					</li>
+				{/each}
+			</ul>
+		{/if}
+
+		{#if isTruncated}
+			<div class="more-row">
+				<button type="button" class="ghost" onclick={() => fetchObjects({ append: true })} disabled={loadingMore}>
+					{loadingMore ? 'Loading more...' : 'Load more'}
+				</button>
+			</div>
+		{/if}
+	</section>
+</main>
+
+<style>
+	:global(body) {
+		margin: 0;
+		background:
+			radial-gradient(circle at 10% 15%, rgb(255 196 128 / 0.28), transparent 30%),
+			radial-gradient(circle at 85% 5%, rgb(123 175 255 / 0.28), transparent 32%),
+			linear-gradient(160deg, #f8f4ef 0%, #eef2f9 100%);
+		font-family: 'Space Grotesk', 'Trebuchet MS', sans-serif;
+		color: #1f2738;
+	}
+
+	:global(*) {
+		box-sizing: border-box;
+	}
+
+	.shell {
+		--panel-bg: rgb(255 255 255 / 0.78);
+		--panel-border: rgb(255 255 255 / 0.68);
+		--text-subtle: #4f5a73;
+		--accent: #1258c5;
+		--accent-soft: #dce8ff;
+		--danger: #b02a2a;
+		max-width: 1100px;
+		margin: 0 auto;
+		padding: 2rem 1rem 3rem;
+		display: grid;
+		gap: 1rem;
+	}
+
+	.panel {
+		background: var(--panel-bg);
+		border: 1px solid var(--panel-border);
+		backdrop-filter: blur(10px);
+		border-radius: 18px;
+		padding: 1.1rem;
+		box-shadow: 0 14px 38px rgb(27 39 59 / 0.08);
+	}
+
+	.hero {
+		animation: slide-in 0.45s ease;
+	}
+
+	.eyebrow {
+		margin: 0;
+		font-family: 'IBM Plex Mono', monospace;
+		font-size: 0.77rem;
+		letter-spacing: 0.08em;
+		text-transform: uppercase;
+		color: var(--accent);
+	}
+
+	h1 {
+		margin: 0.3rem 0 0;
+		font-size: clamp(1.7rem, 1.1rem + 2vw, 2.6rem);
+		line-height: 1.08;
+	}
+
+	h2 {
+		margin: 0;
+		font-size: 1.15rem;
+	}
+
+	p {
+		margin: 0.5rem 0 0;
+		color: var(--text-subtle);
+	}
+
+	.path-row {
+		display: flex;
+		justify-content: space-between;
+		align-items: end;
+		gap: 0.8rem;
+	}
+
+	.label {
+		font-family: 'IBM Plex Mono', monospace;
+		font-size: 0.76rem;
+		letter-spacing: 0.05em;
+		text-transform: uppercase;
+		margin: 0;
+		color: #64708b;
+	}
+
+	.path {
+		font-family: 'IBM Plex Mono', monospace;
+		font-size: 0.95rem;
+		word-break: break-all;
+		margin: 0.2rem 0 0;
+	}
+
+	.crumbs {
+		display: flex;
+		gap: 0.45rem;
+		margin-top: 0.95rem;
+		flex-wrap: wrap;
+	}
+
+	.crumbs button {
+		border: 1px solid #d8e1f2;
+		background: #fbfdff;
+		color: #2f4268;
+		padding: 0.35rem 0.65rem;
+		border-radius: 999px;
+		font-size: 0.86rem;
+		cursor: pointer;
+		transition: all 0.22s ease;
+	}
+
+	.crumbs button:hover:not(:disabled) {
+		transform: translateY(-1px);
+		background: #eef4ff;
+	}
+
+	.crumbs button:disabled {
+		cursor: default;
+		opacity: 0.66;
+	}
+
+	.crumbs button.active {
+		background: var(--accent-soft);
+		border-color: #b6ccf3;
+		color: #133567;
+		font-weight: 600;
+	}
+
+	.actions {
+		display: grid;
+		grid-template-columns: repeat(2, minmax(0, 1fr));
+		gap: 1rem;
+	}
+
+	.card {
+		background: rgb(255 255 255 / 0.76);
+		border: 1px solid #e4e9f5;
+		border-radius: 16px;
+		padding: 0.95rem;
+		display: grid;
+		gap: 0.8rem;
+	}
+
+	label {
+		display: grid;
+		gap: 0.38rem;
+		font-size: 0.84rem;
+		color: #46506b;
+	}
+
+	input[type='search'],
+	input[type='text'] {
+		border: 1px solid #ced8ea;
+		border-radius: 10px;
+		padding: 0.55rem 0.68rem;
+		font: inherit;
+		outline: none;
+		background: #fff;
+	}
+
+	input:focus {
+		border-color: #8ea9dc;
+		box-shadow: 0 0 0 3px rgb(88 129 214 / 0.15);
+	}
+
+	.file-picker {
+		display: grid;
+		gap: 0.5rem;
+		font-size: 0.84rem;
+	}
+
+	input[type='file'] {
+		font: inherit;
+	}
+
+	button {
+		font: inherit;
+		border: 0;
+		background: linear-gradient(140deg, #1f67ce, #2f84eb);
+		color: #fff;
+		padding: 0.56rem 0.82rem;
+		border-radius: 10px;
+		cursor: pointer;
+		transition: transform 0.2s ease, box-shadow 0.2s ease, opacity 0.2s ease;
+	}
+
+	button:hover:not(:disabled) {
+		transform: translateY(-1px);
+		box-shadow: 0 9px 20px rgb(24 90 185 / 0.22);
+	}
+
+	button:disabled {
+		opacity: 0.56;
+		cursor: default;
+	}
+
+	button.ghost {
+		background: #eaf1ff;
+		color: #19407d;
+		border: 1px solid #bfd3f8;
+	}
+
+	button.danger {
+		background: #ffe8e8;
+		color: var(--danger);
+		border: 1px solid #f4c6c6;
+	}
+
+	.hint {
+		font-size: 0.82rem;
+		font-family: 'IBM Plex Mono', monospace;
+		line-height: 1.4;
+	}
+
+	.list-header {
+		display: flex;
+		justify-content: space-between;
+		gap: 1rem;
+		align-items: end;
+		margin-bottom: 0.9rem;
+	}
+
+	.search {
+		max-width: 320px;
+		width: 100%;
+	}
+
+	.alert {
+		padding: 0.62rem 0.78rem;
+		border-radius: 10px;
+		font-size: 0.9rem;
+		margin: 0 0 0.7rem;
+	}
+
+	.alert.error {
+		background: #ffeded;
+		color: #892626;
+		border: 1px solid #ffd2d2;
+	}
+
+	.alert.ok {
+		background: #e8f6ef;
+		color: #1b6541;
+		border: 1px solid #caebd9;
+	}
+
+	.entries {
+		list-style: none;
+		padding: 0;
+		margin: 0;
+		display: grid;
+		gap: 0.62rem;
+	}
+
+	.entry {
+		display: grid;
+		grid-template-columns: minmax(220px, 1fr) 140px 180px auto;
+		gap: 0.68rem;
+		align-items: center;
+		padding: 0.62rem 0.72rem;
+		border-radius: 12px;
+		border: 1px solid #e3e8f3;
+		background: #fff;
+		animation: item-rise 0.24s ease both;
+	}
+
+	.entry.folder {
+		background: linear-gradient(90deg, #ffffff, #f8fbff);
+	}
+
+	.name {
+		font-weight: 600;
+		color: #1d325a;
+		text-align: left;
+		background: transparent;
+		border: 0;
+		padding: 0;
+		cursor: pointer;
+		overflow: hidden;
+		text-overflow: ellipsis;
+		white-space: nowrap;
+	}
+
+	span.name {
+		cursor: default;
+	}
+
+	.meta {
+		font-family: 'IBM Plex Mono', monospace;
+		font-size: 0.8rem;
+		color: #5a6784;
+		overflow: hidden;
+		text-overflow: ellipsis;
+		white-space: nowrap;
+	}
+
+	.empty {
+		padding: 0.9rem;
+		border-radius: 11px;
+		background: #f4f7fd;
+		border: 1px dashed #ccd8ef;
+	}
+
+	.more-row {
+		margin-top: 1rem;
+		display: flex;
+		justify-content: center;
+	}
+
+	@keyframes slide-in {
+		from {
+			opacity: 0;
+			transform: translateY(8px);
+		}
+
+		to {
+			opacity: 1;
+			transform: translateY(0);
+		}
+	}
+
+	@keyframes item-rise {
+		from {
+			opacity: 0;
+			transform: translateY(4px);
+		}
+
+		to {
+			opacity: 1;
+			transform: translateY(0);
+		}
+	}
+
+	@media (max-width: 880px) {
+		.actions {
+			grid-template-columns: 1fr;
+		}
+
+		.list-header {
+			flex-direction: column;
+			align-items: stretch;
+		}
+
+		.search {
+			max-width: none;
+		}
+
+		.entry {
+			grid-template-columns: 1fr auto;
+			gap: 0.35rem 0.6rem;
+		}
+
+		.entry .meta:nth-of-type(2) {
+			grid-column: 1;
+		}
+
+		.entry .meta:nth-of-type(3) {
+			grid-column: 1;
+		}
+	}
+</style>
