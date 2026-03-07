@@ -455,204 +455,216 @@
 	<link rel="preconnect" href="https://fonts.googleapis.com" />
 	<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin="anonymous" />
 	<link
-		href="https://fonts.googleapis.com/css2?family=Space+Grotesk:wght@400;500;600;700&family=IBM+Plex+Mono:wght@400;500&display=swap"
+		href="https://fonts.googleapis.com/css2?family=IBM+Plex+Sans:wght@400;500;600&family=IBM+Plex+Mono:wght@400;500&display=swap"
 		rel="stylesheet"
 	/>
 </svelte:head>
 
 <svelte:window onkeydown={handleWindowKeydown} />
 
-<main class="shell">
-	<section class="panel hero">
-		<p class="eyebrow">AWS S3 Admin Surface</p>
-		<h1>Bucket Workbench</h1>
-		<p>
-			Browse object keys with folder-like navigation, upload one or many files, create folders, and
-			clean up objects from one interface.
-		</p>
-	</section>
-
-	<section class="panel nav-panel">
-		<div class="path-row">
-			<div>
-				<p class="label">Current prefix</p>
-				<p class="path">{prefix || '/'}</p>
-			</div>
-			<button class="ghost" onclick={() => fetchObjects()} disabled={loading || loadingMore}>
+<main class="app-shell">
+	<header class="topbar">
+		<div class="title-block">
+			<h1>Bucket workbench</h1>
+			<p>Browse, upload, preview, and delete objects.</p>
+		</div>
+		<div class="topbar-actions">
+			<button type="button" class="secondary-button" onclick={() => fetchObjects()} disabled={loading || loadingMore}>
 				{loading || loadingMore ? 'Refreshing...' : 'Refresh'}
 			</button>
 		</div>
+	</header>
 
-		<nav class="crumbs" aria-label="Bucket breadcrumb">
-			{#each breadcrumbs as crumb, index}
-				<button
-					type="button"
-					class:active={index === breadcrumbs.length - 1}
-					onclick={() => navigateTo(crumb.prefix)}
-					disabled={loading || index === breadcrumbs.length - 1}
-				>
-					{crumb.label}
-				</button>
-			{/each}
-		</nav>
-	</section>
+	<div class="workspace">
+		<aside class="sidebar">
+			<section class="panel">
+				<h2>Location</h2>
+				<div class="location-value">{prefix || '/'}</div>
+				<nav class="breadcrumbs" aria-label="Bucket breadcrumb">
+					{#each breadcrumbs as crumb, index}
+						<button
+							type="button"
+							class="breadcrumb"
+							onclick={() => navigateTo(crumb.prefix)}
+							disabled={loading || index === breadcrumbs.length - 1}
+						>
+							{crumb.label}
+						</button>
+					{/each}
+				</nav>
+			</section>
 
-	<section class="panel actions">
-		<form class="card" onsubmit={uploadFiles}>
-			<h2>Upload files</h2>
-			<p>Multi-file upload is enabled for the current prefix.</p>
+			<section class="panel">
+				<h2>Upload files</h2>
+				<form class="stack" onsubmit={uploadFiles}>
+					<label class="field">
+						<span>Files</span>
+						<input type="file" multiple bind:this={fileInput} onchange={handleFileSelection} />
+					</label>
 
-			<label class="file-picker">
-				<span>Select files</span>
-				<input type="file" multiple bind:this={fileInput} onchange={handleFileSelection} />
-			</label>
+					{#if selectedFiles.length > 0}
+						<p class="supporting-text">
+							{selectedFiles.length} selected: {selectedFiles.slice(0, 3).map((file) => file.name).join(', ')}{selectedFiles.length > 3
+								? ', ...'
+								: ''}
+						</p>
+					{/if}
 
-			{#if selectedFiles.length > 0}
-				<p class="hint">
-					{selectedFiles.length} file{selectedFiles.length === 1 ? '' : 's'} selected:
-					{selectedFiles.slice(0, 3).map((file) => file.name).join(', ')}{selectedFiles.length > 3
-						? ', ...'
-						: ''}
-				</p>
+					<button type="submit" disabled={uploading || selectedFiles.length === 0}>
+						{uploading ? 'Uploading...' : 'Upload files'}
+					</button>
+				</form>
+			</section>
+
+			<section class="panel">
+				<h2>Create folder</h2>
+				<form class="stack" onsubmit={createFolder}>
+					<label class="field">
+						<span>Folder name</span>
+						<input
+							type="text"
+							placeholder="media/2026"
+							bind:value={folderName}
+							disabled={creatingFolder}
+						/>
+					</label>
+
+					<button type="submit" disabled={creatingFolder || !folderName.trim()}>
+						{creatingFolder ? 'Creating...' : 'Create folder'}
+					</button>
+				</form>
+			</section>
+		</aside>
+
+		<section class="content panel">
+			<div class="content-header">
+				<div>
+					<h2>Objects</h2>
+					<p>{folders.length + files.length} item{folders.length + files.length === 1 ? '' : 's'} loaded</p>
+				</div>
+
+				<label class="field search-field">
+					<span>Filter keys</span>
+					<input type="search" bind:value={search} placeholder="Search by object key" />
+				</label>
+			</div>
+
+			{#if errorMessage}
+				<p class="alert error">{errorMessage}</p>
 			{/if}
 
-			<button type="submit" disabled={uploading || selectedFiles.length === 0}>
-				{uploading ? 'Uploading...' : `Upload ${selectedFiles.length || ''} file${selectedFiles.length === 1 ? '' : 's'}`}
-			</button>
-		</form>
+			{#if statusMessage}
+				<p class="alert ok">{statusMessage}</p>
+			{/if}
 
-		<form class="card" onsubmit={createFolder}>
-			<h2>Create folder</h2>
-			<p>Create a folder marker at the current prefix.</p>
+			{#if loading}
+				<p class="empty-state">Loading bucket contents...</p>
+			{:else if filteredFolders.length === 0 && filteredFiles.length === 0}
+				<p class="empty-state">No objects match this view.</p>
+			{:else}
+				<div class="table">
+					<div class="table-head" aria-hidden="true">
+						<span>Name</span>
+						<span>Type</span>
+						<span>Size</span>
+						<span>Modified</span>
+						<span>Actions</span>
+					</div>
 
-			<label>
-				<span>Folder name</span>
-				<input
-					type="text"
-					placeholder="media/2026"
-					bind:value={folderName}
-					disabled={creatingFolder}
-				/>
-			</label>
+					<ul class="entries">
+						{#each filteredFolders as folder}
+							<li class="entry">
+								<button type="button" class="entry-main" onclick={() => navigateTo(folder.key)}>
+									<div class="name-cell">
+										<span class="entry-mark folder-mark" aria-hidden="true">/</span>
+										<span class="name" title={folder.key}>{folder.name}/</span>
+									</div>
+									<span class="meta">Folder</span>
+									<span class="meta">-</span>
+									<span class="meta">-</span>
+								</button>
+								<div class="entry-actions">
+									<button
+										type="button"
+										class="danger-button small-button"
+										onclick={() => deleteEntry(folder.key, true)}
+										disabled={deletingKey === folder.key}
+									>
+										{deletingKey === folder.key ? 'Deleting...' : 'Delete'}
+									</button>
+								</div>
+							</li>
+						{/each}
 
-			<button type="submit" disabled={creatingFolder || !folderName.trim()}>
-				{creatingFolder ? 'Creating...' : 'Create folder'}
-			</button>
-		</form>
-	</section>
+						{#each filteredFiles as file}
+							<li class="entry">
+								<button type="button" class="entry-main" onclick={() => openFile(file)}>
+									<div class="name-cell">
+										<div class="entry-mark" aria-label={file.isImage ? 'Image thumbnail' : 'File thumbnail'}>
+											{#if file.isImage}
+												{#if thumbnailUrls[file.key] && !thumbnailFailed[file.key]}
+													<img
+														src={thumbnailUrls[file.key]}
+														alt={`Thumbnail for ${file.name}`}
+														loading="lazy"
+														onerror={() => markThumbnailFailed(file.key)}
+													/>
+												{:else if thumbnailLoading[file.key]}
+													<span class="thumb-label">...</span>
+												{:else}
+													<span class="thumb-label">IMG</span>
+												{/if}
+											{:else}
+												<span class="thumb-label">FILE</span>
+											{/if}
+										</div>
+										<span class="name" title={file.key}>{file.name}</span>
+									</div>
+									<span class="meta">{file.isImage ? 'Image' : 'File'}</span>
+									<span class="meta">{formatBytes(file.size)}</span>
+									<span class="meta">{formatDate(file.lastModified)}</span>
+								</button>
+								<div class="entry-actions">
+									<button
+										type="button"
+										class="secondary-button small-button"
+										onclick={() => openFile(file)}
+										disabled={openingKeys[file.key] || deletingKey === file.key}
+									>
+										{openingKeys[file.key] ? 'Opening...' : 'Open'}
+									</button>
+									<button
+										type="button"
+										class="danger-button small-button"
+										onclick={() => deleteEntry(file.key, false)}
+										disabled={deletingKey === file.key}
+									>
+										{deletingKey === file.key ? 'Deleting...' : 'Delete'}
+									</button>
+								</div>
+							</li>
+						{/each}
+					</ul>
+				</div>
+			{/if}
 
-	<section class="panel list-panel">
-		<div class="list-header">
-			<div>
-				<h2>Objects in view</h2>
-				<p>{folders.length + files.length} item{folders.length + files.length === 1 ? '' : 's'} loaded</p>
-			</div>
-
-			<label class="search">
-				<span>Filter keys</span>
-				<input type="search" bind:value={search} placeholder="Search by object key" />
-			</label>
-		</div>
-
-		{#if errorMessage}
-			<p class="alert error">{errorMessage}</p>
-		{/if}
-
-		{#if statusMessage}
-			<p class="alert ok">{statusMessage}</p>
-		{/if}
-
-		{#if loading}
-			<p class="empty">Loading bucket contents...</p>
-		{:else if filteredFolders.length === 0 && filteredFiles.length === 0}
-			<p class="empty">No objects match this view yet.</p>
-		{:else}
-			<ul class="entries">
-				{#each filteredFolders as folder}
-					<li class="entry folder">
-						<button type="button" class="entry-main" onclick={() => navigateTo(folder.key)}>
-							<div class="thumb folder-thumb" aria-hidden="true">DIR</div>
-							<span class="name" title={folder.key}>{folder.name}/</span>
-							<span class="meta">Folder</span>
-							<span class="meta">-</span>
-						</button>
-						<div class="entry-actions">
-							<button
-								type="button"
-								class="danger small"
-								onclick={() => deleteEntry(folder.key, true)}
-								disabled={deletingKey === folder.key}
-							>
-								{deletingKey === folder.key ? 'Deleting...' : 'Delete'}
-							</button>
-						</div>
-					</li>
-				{/each}
-
-				{#each filteredFiles as file}
-					<li class="entry file">
-						<button type="button" class="entry-main" onclick={() => openFile(file)}>
-							<div class="thumb" aria-label={file.isImage ? 'Image thumbnail' : 'File thumbnail'}>
-								{#if file.isImage}
-									{#if thumbnailUrls[file.key] && !thumbnailFailed[file.key]}
-										<img
-											src={thumbnailUrls[file.key]}
-											alt={`Thumbnail for ${file.name}`}
-											loading="lazy"
-											onerror={() => markThumbnailFailed(file.key)}
-										/>
-									{:else if thumbnailLoading[file.key]}
-										<span class="thumb-label">Loading...</span>
-									{:else}
-										<span class="thumb-label">No preview</span>
-									{/if}
-								{:else}
-									<span class="thumb-label">FILE</span>
-								{/if}
-							</div>
-							<span class="name" title={file.key}>{file.name}</span>
-							<span class="meta">{formatBytes(file.size)}</span>
-							<span class="meta">{formatDate(file.lastModified)}</span>
-						</button>
-						<div class="entry-actions">
-							<button
-								type="button"
-								class="ghost small"
-								onclick={() => openFile(file)}
-								disabled={openingKeys[file.key] || deletingKey === file.key}
-							>
-								{openingKeys[file.key] ? 'Opening...' : 'Open'}
-							</button>
-							<button
-								type="button"
-								class="danger small"
-								onclick={() => deleteEntry(file.key, false)}
-								disabled={deletingKey === file.key}
-							>
-								{deletingKey === file.key ? 'Deleting...' : 'Delete'}
-							</button>
-						</div>
-					</li>
-				{/each}
-			</ul>
-		{/if}
-
-		{#if isTruncated}
-			<div class="more-row">
-				<button type="button" class="ghost" onclick={() => fetchObjects({ append: true })} disabled={loadingMore}>
-					{loadingMore ? 'Loading more...' : 'Load more'}
-				</button>
-			</div>
-		{/if}
-	</section>
+			{#if isTruncated}
+				<div class="footer-actions">
+					<button type="button" class="secondary-button" onclick={() => fetchObjects({ append: true })} disabled={loadingMore}>
+						{loadingMore ? 'Loading more...' : 'Load more'}
+					</button>
+				</div>
+			{/if}
+		</section>
+	</div>
 </main>
 
 {#if previewOpen}
-	<div class="preview-overlay" role="presentation" onclick={handlePreviewOverlayClick}>
-		<div class="preview-modal" role="dialog" aria-modal="true" aria-label={`Preview: ${previewName}`}>
+	<div class="dialog-backdrop" role="presentation" onclick={handlePreviewOverlayClick}>
+		<div class="dialog" role="dialog" aria-modal="true" aria-label={`Preview: ${previewName}`}>
 			<div class="preview-header">
 				<p class="preview-title" title={previewName}>{previewName}</p>
-				<button type="button" class="ghost small" onclick={closeImagePreview}>Close</button>
+				<button type="button" class="secondary-button small-button" onclick={closeImagePreview}>Close</button>
 			</div>
 			<div class="preview-body">
 				{#if previewUrl}
@@ -677,275 +689,317 @@
 <style>
 	:global(body) {
 		margin: 0;
-		background:
-			radial-gradient(circle at 10% 15%, rgb(255 196 128 / 0.28), transparent 30%),
-			radial-gradient(circle at 85% 5%, rgb(123 175 255 / 0.28), transparent 32%),
-			linear-gradient(160deg, #f8f4ef 0%, #eef2f9 100%);
-		font-family: 'Space Grotesk', 'Trebuchet MS', sans-serif;
-		color: #1f2738;
+		background: #f3f4f6;
+		font-family: 'IBM Plex Sans', sans-serif;
+		color: #16181d;
 	}
 
 	:global(*) {
 		box-sizing: border-box;
 	}
 
-	.shell {
-		--panel-bg: rgb(255 255 255 / 0.78);
-		--panel-border: rgb(255 255 255 / 0.68);
-		--text-subtle: #4f5a73;
-		--accent: #1258c5;
-		--accent-soft: #dce8ff;
-		--danger: #b02a2a;
-		max-width: 1100px;
+	.app-shell {
+		--surface: #ffffff;
+		--surface-muted: #f8f8f9;
+		--border: #d9dde3;
+		--border-strong: #c3c8d0;
+		--text-subtle: #4f5663;
+		--text-muted: #6b7280;
+		--accent: #1f5ca8;
+		--danger: #a33434;
+		max-width: 1320px;
 		margin: 0 auto;
-		padding: 2rem 1rem 3rem;
+		padding: 24px;
+	}
+
+	.topbar {
+		display: flex;
+		align-items: flex-start;
+		justify-content: space-between;
+		gap: 16px;
+		margin-bottom: 16px;
+	}
+
+	.title-block h1 {
+		margin: 0;
+		font-size: 1.625rem;
+		line-height: 1.15;
+		font-weight: 600;
+	}
+
+	.title-block p {
+		margin: 0;
+		color: var(--text-subtle);
+	}
+
+	.topbar-actions {
+		display: flex;
+		align-items: center;
+		gap: 8px;
+	}
+
+	.workspace {
 		display: grid;
-		gap: 1rem;
+		grid-template-columns: 280px minmax(0, 1fr);
+		gap: 16px;
+		align-items: start;
+	}
+
+	.sidebar {
+		display: grid;
+		gap: 12px;
 	}
 
 	.panel {
-		background: var(--panel-bg);
-		border: 1px solid var(--panel-border);
-		backdrop-filter: blur(10px);
-		border-radius: 18px;
-		padding: 1.1rem;
-		box-shadow: 0 14px 38px rgb(27 39 59 / 0.08);
-	}
-
-	.hero {
-		animation: slide-in 0.45s ease;
-	}
-
-	.eyebrow {
-		margin: 0;
-		font-family: 'IBM Plex Mono', monospace;
-		font-size: 0.77rem;
-		letter-spacing: 0.08em;
-		text-transform: uppercase;
-		color: var(--accent);
-	}
-
-	h1 {
-		margin: 0.3rem 0 0;
-		font-size: clamp(1.7rem, 1.1rem + 2vw, 2.6rem);
-		line-height: 1.08;
+		background: var(--surface);
+		border: 1px solid var(--border);
+		border-radius: 10px;
+		padding: 16px;
 	}
 
 	h2 {
 		margin: 0;
-		font-size: 1.15rem;
-	}
-
-	p {
-		margin: 0.5rem 0 0;
-		color: var(--text-subtle);
-	}
-
-	.path-row {
-		display: flex;
-		justify-content: space-between;
-		align-items: end;
-		gap: 0.8rem;
-	}
-
-	.label {
-		font-family: 'IBM Plex Mono', monospace;
-		font-size: 0.76rem;
-		letter-spacing: 0.05em;
-		text-transform: uppercase;
-		margin: 0;
-		color: #64708b;
-	}
-
-	.path {
-		font-family: 'IBM Plex Mono', monospace;
-		font-size: 0.95rem;
-		word-break: break-all;
-		margin: 0.2rem 0 0;
-	}
-
-	.crumbs {
-		display: flex;
-		gap: 0.45rem;
-		margin-top: 0.95rem;
-		flex-wrap: wrap;
-	}
-
-	.crumbs button {
-		border: 1px solid #d8e1f2;
-		background: #fbfdff;
-		color: #2f4268;
-		padding: 0.35rem 0.65rem;
-		border-radius: 999px;
-		font-size: 0.86rem;
-		cursor: pointer;
-		transition: all 0.22s ease;
-	}
-
-	.crumbs button:hover:not(:disabled) {
-		transform: translateY(-1px);
-		background: #eef4ff;
-	}
-
-	.crumbs button:disabled {
-		cursor: default;
-		opacity: 0.66;
-	}
-
-	.crumbs button.active {
-		background: var(--accent-soft);
-		border-color: #b6ccf3;
-		color: #133567;
+		font-size: 1rem;
 		font-weight: 600;
 	}
 
-	.actions {
-		display: grid;
-		grid-template-columns: repeat(2, minmax(0, 1fr));
-		gap: 1rem;
+	p {
+		margin: 0;
+		color: var(--text-subtle);
 	}
 
-	.card {
-		background: rgb(255 255 255 / 0.76);
-		border: 1px solid #e4e9f5;
-		border-radius: 16px;
-		padding: 0.95rem;
-		display: grid;
-		gap: 0.8rem;
+	.location-value {
+		margin-top: 12px;
+		padding: 10px 12px;
+		border: 1px solid var(--border);
+		border-radius: 8px;
+		background: var(--surface-muted);
+		font-family: 'IBM Plex Mono', monospace;
+		font-size: 0.875rem;
+		word-break: break-all;
 	}
 
-	label {
+	.breadcrumbs {
+		display: flex;
+		flex-wrap: wrap;
+		gap: 6px;
+		margin-top: 12px;
+	}
+
+	.breadcrumb {
+		padding: 0;
+		border: 0;
+		background: transparent;
+		color: var(--accent);
+		font-size: 0.875rem;
+		cursor: pointer;
+	}
+
+	.breadcrumb::after {
+		content: '/';
+		margin-left: 6px;
+		color: var(--text-muted);
+	}
+
+	.breadcrumb:last-child::after {
+		content: '';
+		margin: 0;
+	}
+
+	.breadcrumb:disabled {
+		color: #111827;
+		cursor: pointer;
+		opacity: 1;
+	}
+
+	.stack {
 		display: grid;
-		gap: 0.38rem;
-		font-size: 0.84rem;
-		color: #46506b;
+		gap: 12px;
+		margin-top: 12px;
+	}
+
+	.field {
+		display: grid;
+		gap: 6px;
+		font-size: 0.875rem;
+		color: #30343b;
+	}
+
+	.supporting-text {
+		font-size: 0.8125rem;
+		color: var(--text-muted);
 	}
 
 	input[type='search'],
 	input[type='text'] {
-		border: 1px solid #ced8ea;
-		border-radius: 10px;
-		padding: 0.55rem 0.68rem;
+		width: 100%;
+		border: 1px solid var(--border-strong);
+		border-radius: 8px;
+		padding: 10px 12px;
 		font: inherit;
 		outline: none;
 		background: #fff;
 	}
 
 	input:focus {
-		border-color: #8ea9dc;
-		box-shadow: 0 0 0 3px rgb(88 129 214 / 0.15);
-	}
-
-	.file-picker {
-		display: grid;
-		gap: 0.5rem;
-		font-size: 0.84rem;
+		border-color: var(--accent);
+		box-shadow: 0 0 0 3px rgb(31 92 168 / 0.14);
 	}
 
 	input[type='file'] {
+		width: 100%;
+		border: 1px solid var(--border-strong);
+		border-radius: 8px;
+		padding: 6px;
+		background: #fff;
 		font: inherit;
+		color: var(--text-subtle);
+	}
+
+	input[type='file']::file-selector-button {
+		margin-right: 10px;
+		border: 1px solid var(--border-strong);
+		border-radius: 8px;
+		background: #fff;
+		color: #1f2937;
+		padding: 8px 10px;
+		font: inherit;
+		cursor: pointer;
+		transition: background-color 140ms ease, border-color 140ms ease, color 140ms ease;
+	}
+
+	input[type='file']::file-selector-button:hover {
+		background: #f6f7f9;
+		border-color: #b5bcc6;
 	}
 
 	button {
 		font: inherit;
-		border: 0;
-		background: linear-gradient(140deg, #1f67ce, #2f84eb);
+		border: 1px solid #1d4f8b;
+		background: #1f5ca8;
 		color: #fff;
-		padding: 0.56rem 0.82rem;
-		border-radius: 10px;
+		padding: 10px 14px;
+		border-radius: 8px;
 		cursor: pointer;
-		transition: transform 0.2s ease, box-shadow 0.2s ease, opacity 0.2s ease;
+		transition: background-color 140ms ease, border-color 140ms ease, color 140ms ease;
 	}
 
 	button:hover:not(:disabled) {
-		transform: translateY(-1px);
-		box-shadow: 0 9px 20px rgb(24 90 185 / 0.22);
+		background: #184d8e;
+		border-color: #184d8e;
 	}
 
 	button:disabled {
-		opacity: 0.56;
+		opacity: 0.55;
 		cursor: default;
 	}
 
-	button.ghost {
-		background: #eaf1ff;
-		color: #19407d;
-		border: 1px solid #bfd3f8;
+	.secondary-button {
+		background: #fff;
+		color: #1f2937;
+		border-color: var(--border-strong);
 	}
 
-	button.danger {
-		background: #ffe8e8;
+	.secondary-button:hover:not(:disabled) {
+		background: #f6f7f9;
+		border-color: #b5bcc6;
+	}
+
+	.danger-button {
+		background: #fff;
 		color: var(--danger);
-		border: 1px solid #f4c6c6;
+		border-color: #d6b2b2;
 	}
 
-	button.small {
-		padding: 0.45rem 0.62rem;
-		font-size: 0.84rem;
+	.danger-button:hover:not(:disabled) {
+		background: #fff4f4;
+		border-color: #c99292;
 	}
 
-	.hint {
-		font-size: 0.82rem;
-		font-family: 'IBM Plex Mono', monospace;
-		line-height: 1.4;
+	.small-button {
+		padding: 8px 10px;
+		font-size: 0.875rem;
 	}
 
-	.list-header {
+	.content {
+		min-width: 0;
+	}
+
+	.content-header {
 		display: flex;
 		justify-content: space-between;
-		gap: 1rem;
 		align-items: end;
-		margin-bottom: 0.9rem;
+		gap: 16px;
+		margin-bottom: 16px;
 	}
 
-	.search {
+	.search-field {
 		max-width: 320px;
 		width: 100%;
 	}
 
 	.alert {
-		padding: 0.62rem 0.78rem;
-		border-radius: 10px;
-		font-size: 0.9rem;
-		margin: 0 0 0.7rem;
+		padding: 10px 12px;
+		border-radius: 8px;
+		font-size: 0.875rem;
+		margin-bottom: 12px;
 	}
 
 	.alert.error {
-		background: #ffeded;
-		color: #892626;
-		border: 1px solid #ffd2d2;
+		background: #fff5f5;
+		color: #7f1d1d;
+		border: 1px solid #e8c2c2;
 	}
 
 	.alert.ok {
-		background: #e8f6ef;
-		color: #1b6541;
-		border: 1px solid #caebd9;
+		background: #f1f8f4;
+		color: #1f5a3d;
+		border: 1px solid #c9ddcf;
+	}
+
+	.table {
+		border: 1px solid var(--border);
+		border-radius: 10px;
+		overflow: hidden;
+		background: #fff;
+	}
+
+	.table-head {
+		display: grid;
+		grid-template-columns: minmax(0, 1.8fr) 100px 110px 180px 150px;
+		gap: 12px;
+		padding: 12px 16px;
+		border-bottom: 1px solid var(--border);
+		background: var(--surface-muted);
+		font-size: 0.8125rem;
+		font-weight: 500;
+		color: var(--text-muted);
 	}
 
 	.entries {
 		list-style: none;
 		padding: 0;
 		margin: 0;
-		display: grid;
-		gap: 0.62rem;
 	}
 
 	.entry {
 		display: grid;
 		grid-template-columns: minmax(0, 1fr) auto;
-		gap: 0.68rem;
+		gap: 12px;
 		align-items: center;
-		padding: 0.62rem 0.72rem;
-		border-radius: 12px;
-		border: 1px solid #e3e8f3;
-		background: #fff;
-		animation: item-rise 0.24s ease both;
+		padding: 0 16px;
+		min-height: 64px;
+		border-bottom: 1px solid var(--border);
+	}
+
+	.entry:last-child {
+		border-bottom: 0;
 	}
 
 	.entry-main {
 		display: grid;
-		grid-template-columns: 60px minmax(180px, 1fr) 140px 180px;
-		gap: 0.68rem;
+		grid-template-columns: minmax(0, 1.8fr) 100px 110px 180px;
+		gap: 12px;
 		align-items: center;
 		width: 100%;
 		min-width: 0;
@@ -958,8 +1012,7 @@
 	}
 
 	.entry-main:hover:not(:disabled) {
-		transform: none;
-		box-shadow: none;
+		background: transparent;
 	}
 
 	.entry-main:focus-visible {
@@ -967,47 +1020,49 @@
 		outline-offset: 2px;
 	}
 
-	.entry.folder {
-		background: linear-gradient(90deg, #ffffff, #f8fbff);
+	.name-cell {
+		display: flex;
+		align-items: center;
+		gap: 12px;
+		min-width: 0;
 	}
 
-	.thumb {
-		width: 52px;
-		height: 52px;
-		border-radius: 10px;
-		border: 1px solid #d8e2f2;
-		background: #f4f8ff;
+	.entry-mark {
+		width: 36px;
+		height: 36px;
+		border-radius: 8px;
+		border: 1px solid var(--border);
+		background: var(--surface-muted);
 		display: grid;
 		place-items: center;
 		overflow: hidden;
 	}
 
-	.thumb img {
+	.entry-mark img {
 		width: 100%;
 		height: 100%;
 		display: block;
 		object-fit: cover;
 	}
 
-	.folder-thumb {
+	.folder-mark {
 		font-family: 'IBM Plex Mono', monospace;
-		font-size: 0.74rem;
+		font-size: 0.875rem;
 		font-weight: 600;
-		color: #2c4f86;
+		color: #394150;
 	}
 
 	.thumb-label {
 		font-family: 'IBM Plex Mono', monospace;
-		font-size: 0.68rem;
-		color: #5b6d8f;
+		font-size: 0.6875rem;
+		color: #4b5563;
 		text-transform: uppercase;
 		text-align: center;
-		padding: 0 0.2rem;
 	}
 
 	.name {
-		font-weight: 600;
-		color: #1d325a;
+		font-weight: 500;
+		color: #111827;
 		text-align: left;
 		background: transparent;
 		border: 0;
@@ -1019,9 +1074,8 @@
 	}
 
 	.meta {
-		font-family: 'IBM Plex Mono', monospace;
-		font-size: 0.8rem;
-		color: #5a6784;
+		font-size: 0.875rem;
+		color: var(--text-subtle);
 		overflow: hidden;
 		text-overflow: ellipsis;
 		white-space: nowrap;
@@ -1030,59 +1084,59 @@
 	.entry-actions {
 		display: flex;
 		justify-content: flex-end;
-		gap: 0.42rem;
+		gap: 8px;
 	}
 
-	.empty {
-		padding: 0.9rem;
-		border-radius: 11px;
-		background: #f4f7fd;
-		border: 1px dashed #ccd8ef;
+	.empty-state {
+		padding: 24px 16px;
+		border: 1px dashed var(--border-strong);
+		border-radius: 10px;
+		background: var(--surface-muted);
 	}
 
-	.more-row {
-		margin-top: 1rem;
+	.footer-actions {
+		margin-top: 16px;
 		display: flex;
-		justify-content: center;
+		justify-content: flex-start;
 	}
 
-	.preview-overlay {
+	.dialog-backdrop {
 		position: fixed;
 		inset: 0;
-		background: rgb(17 27 44 / 0.66);
+		background: rgb(17 24 39 / 0.52);
 		display: grid;
 		place-items: center;
-		padding: 1rem;
+		padding: 16px;
 		z-index: 40;
 	}
 
-	.preview-modal {
+	.dialog {
 		width: min(100%, 960px);
-		max-height: calc(100vh - 2rem);
+		max-height: calc(100vh - 32px);
 		display: grid;
 		grid-template-rows: auto minmax(0, 1fr);
-		background: #f8fbff;
-		border: 1px solid #c7d6f1;
-		border-radius: 14px;
+		background: #fff;
+		border: 1px solid var(--border);
+		border-radius: 10px;
 		overflow: hidden;
-		box-shadow: 0 20px 45px rgb(15 31 64 / 0.33);
+		box-shadow: 0 10px 30px rgb(15 23 42 / 0.16);
 	}
 
 	.preview-header {
 		display: flex;
 		align-items: center;
 		justify-content: space-between;
-		gap: 0.7rem;
-		padding: 0.7rem 0.85rem;
-		background: linear-gradient(170deg, #f2f7ff, #e7f0ff);
-		border-bottom: 1px solid #d2e0f8;
+		gap: 12px;
+		padding: 12px 16px;
+		background: var(--surface-muted);
+		border-bottom: 1px solid var(--border);
 	}
 
 	.preview-title {
 		margin: 0;
 		font-family: 'IBM Plex Mono', monospace;
-		font-size: 0.82rem;
-		color: #2a466f;
+		font-size: 0.8125rem;
+		color: #374151;
 		white-space: nowrap;
 		overflow: hidden;
 		text-overflow: ellipsis;
@@ -1091,17 +1145,16 @@
 	.preview-body {
 		position: relative;
 		min-height: 240px;
-		background: #edf4ff;
+		background: #f7f7f8;
 		display: grid;
 		place-items: center;
-		padding: 0.6rem;
+		padding: 12px;
 	}
 
 	.preview-body img {
 		max-width: 100%;
 		max-height: calc(100vh - 10rem);
 		display: block;
-		border-radius: 9px;
 		object-fit: contain;
 	}
 
@@ -1111,81 +1164,71 @@
 		top: 50%;
 		transform: translate(-50%, -50%);
 		margin: 0;
-		padding: 0.45rem 0.7rem;
+		padding: 8px 10px;
 		border-radius: 8px;
 		font-family: 'IBM Plex Mono', monospace;
-		font-size: 0.78rem;
-		background: rgb(243 248 255 / 0.95);
-		border: 1px solid #c4d7f5;
-		color: #2e4e7f;
+		font-size: 0.75rem;
+		background: #fff;
+		border: 1px solid var(--border);
+		color: #374151;
 	}
 
 	.preview-state.error {
-		background: #ffecec;
-		border-color: #f5c6c6;
-		color: #8f2929;
-	}
-
-	@keyframes slide-in {
-		from {
-			opacity: 0;
-			transform: translateY(8px);
-		}
-
-		to {
-			opacity: 1;
-			transform: translateY(0);
-		}
-	}
-
-	@keyframes item-rise {
-		from {
-			opacity: 0;
-			transform: translateY(4px);
-		}
-
-		to {
-			opacity: 1;
-			transform: translateY(0);
-		}
+		background: #fff5f5;
+		border-color: #e8c2c2;
+		color: #7f1d1d;
 	}
 
 	@media (max-width: 880px) {
-		.actions {
-			grid-template-columns: 1fr;
+		.app-shell {
+			padding: 16px;
 		}
 
-		.list-header {
+		.topbar {
 			flex-direction: column;
 			align-items: stretch;
 		}
 
-		.search {
+		.workspace {
+			grid-template-columns: 1fr;
+		}
+
+		.content-header {
+			flex-direction: column;
+			align-items: stretch;
+		}
+
+		.search-field {
 			max-width: none;
+		}
+
+		.table-head {
+			display: none;
 		}
 
 		.entry {
 			grid-template-columns: 1fr;
-			gap: 0.45rem 0.6rem;
-			align-items: start;
+			padding: 12px 16px;
+			align-items: stretch;
 		}
 
 		.entry-main {
-			grid-template-columns: 52px 1fr;
-			gap: 0.45rem 0.6rem;
+			grid-template-columns: 1fr;
+			gap: 8px;
 			align-items: start;
 		}
 
-		.entry-main .thumb {
-			grid-row: span 3;
+		.name-cell {
+			align-items: flex-start;
 		}
 
 		.entry-main .meta {
-			grid-column: 2;
+			padding-left: 48px;
 		}
 
 		.entry-actions {
 			justify-content: flex-start;
+			padding-left: 48px;
 		}
 	}
 </style>
